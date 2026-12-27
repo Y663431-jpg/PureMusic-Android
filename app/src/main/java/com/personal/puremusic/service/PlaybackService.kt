@@ -42,6 +42,12 @@ import java.io.File
 import java.util.UUID
 import kotlin.random.Random
 
+data class PlaybackProgress(
+    val currentTimeSec: Double = 0.0,
+    val durationSec: Double = 0.0,
+    val currentLyricIndex: Int = 0
+)
+
 data class PlayerUiState(
     val currentTrack: Track? = null,
     val queue: List<Track> = emptyList(),
@@ -53,13 +59,10 @@ data class PlayerUiState(
     val currentSourceName: String = "",
     val availableCandidates: List<AudioStreamCandidate> = emptyList(),
     val activeCandidateId: String? = null,
-    val currentTimeSec: Double = 0.0,
-    val durationSec: Double = 0.0,
     val playbackMode: PlaybackMode = PlaybackMode.LIST_LOOP,
     val sleepTimerOption: SleepTimerOption = SleepTimerOption.OFF,
     val sleepTimerRemainingSec: Int? = null,
     val lyrics: List<LyricLine> = emptyList(),
-    val currentLyricIndex: Int = 0,
     val isFetchingLyrics: Boolean = false,
     val roaming: Boolean = false,
     val preparingRadio: Boolean = false,
@@ -77,6 +80,9 @@ class AudioPlayerController(
 
     private val _state = MutableStateFlow(PlayerUiState())
     val state: StateFlow<PlayerUiState> = _state.asStateFlow()
+
+    private val _progress = MutableStateFlow(PlaybackProgress())
+    val progress: StateFlow<PlaybackProgress> = _progress.asStateFlow()
 
     val exoPlayer: ExoPlayer = ExoPlayer.Builder(context)
         .setAudioAttributes(
@@ -113,11 +119,13 @@ class AudioPlayerController(
                         streamFailed = false
                         retryCount = 0
                         val durSec = exoPlayer.duration.takeIf { it > 0 }?.div(1000.0)
+                        if (durSec != null) {
+                            _progress.update { it.copy(durationSec = durSec) }
+                        }
                         _state.update { cur ->
                             cur.copy(
                                 isLoading = false,
-                                errorMessage = null,
-                                durationSec = durSec ?: cur.durationSec
+                                errorMessage = null
                             )
                         }
                     }
@@ -150,18 +158,17 @@ class AudioPlayerController(
         scope.launch {
             while (isActive) {
                 delay(250)
-                val posSec = (exoPlayer.currentPosition.coerceAtLeast(0L)) / 1000.0
-                val durSec = exoPlayer.duration.takeIf { it > 0 }?.div(1000.0)
                 val cur = _state.value
-                if (cur.currentTrack != null) {
+                if (cur.currentTrack != null && cur.isPlaying) {
+                    val posSec = (exoPlayer.currentPosition.coerceAtLeast(0L)) / 1000.0
+                    val durSec = exoPlayer.duration.takeIf { it > 0 }?.div(1000.0)
+                        ?: _progress.value.durationSec
                     val activeLyric = computeActiveLyricIndex(cur.lyrics, posSec)
-                    _state.update {
-                        it.copy(
-                            currentTimeSec = posSec,
-                            durationSec = durSec ?: it.durationSec,
-                            currentLyricIndex = activeLyric
-                        )
-                    }
+                    _progress.value = PlaybackProgress(
+                        currentTimeSec = posSec,
+                        durationSec = durSec,
+                        currentLyricIndex = activeLyric
+                    )
                 }
             }
         }
@@ -321,15 +328,18 @@ class AudioPlayerController(
         exoPlayer.stop()
         exoPlayer.clearMediaItems()
         _state.value = PlayerUiState()
+        _progress.value = PlaybackProgress()
     }
 
     fun seekTo(seconds: Double) {
-        val targetMs = (seconds.coerceAtLeast(0.0) * 1000.0).toLong()
+        val clamped = seconds.coerceAtLeast(0.0)
+        val targetMs = (clamped * 1000.0).toLong()
         exoPlayer.seekTo(targetMs)
-        _state.update { cur ->
+        val lyrics = _state.value.lyrics
+        _progress.update { cur ->
             cur.copy(
-                currentTimeSec = seconds.coerceAtLeast(0.0),
-                currentLyricIndex = computeActiveLyricIndex(cur.lyrics, seconds)
+                currentTimeSec = clamped,
+                currentLyricIndex = computeActiveLyricIndex(lyrics, clamped)
             )
         }
     }
@@ -369,7 +379,7 @@ class AudioPlayerController(
     fun previousTrack() {
         val cur = _state.value
         if (cur.queue.isEmpty()) return
-        if (cur.currentTimeSec > 5.0) {
+        if (_progress.value.currentTimeSec > 5.0) {
             seekTo(0.0)
             return
         }
@@ -387,7 +397,7 @@ class AudioPlayerController(
     }
 
     fun switchQuality(candidate: AudioStreamCandidate) {
-        val resumeSec = _state.value.currentTimeSec
+        val resumeSec = _progress.value.currentTimeSec
         remainingCandidates = emptyList()
         playCandidate(candidate, seekSec = resumeSec)
     }
@@ -433,20 +443,22 @@ class AudioPlayerController(
         exoPlayer.clearMediaItems()
         library.recordPlayed(track)
 
+        _progress.value = PlaybackProgress(
+            currentTimeSec = 0.0,
+            durationSec = track.duration,
+            currentLyricIndex = 0
+        )
         _state.update {
             it.copy(
                 currentTrack = track,
                 isLoading = true,
                 isPlaying = false,
                 isPlayingFromCache = false,
-                currentTimeSec = 0.0,
-                durationSec = track.duration,
                 currentQualityLabel = "探测高音质...",
                 currentSourceName = track.platformDisplayName,
                 availableCandidates = emptyList(),
                 activeCandidateId = null,
                 lyrics = emptyList(),
-                currentLyricIndex = 0,
                 isFetchingLyrics = true,
                 radioReason = radioReasons[track.id] ?: "私人漫游",
                 errorMessage = null
@@ -459,7 +471,7 @@ class AudioPlayerController(
 
     private fun reconnectCurrentTrack() {
         val track = _state.value.currentTrack ?: return
-        val resumeSec = _state.value.currentTimeSec
+        val resumeSec = _progress.value.currentTimeSec
         loadJob?.cancel()
         generation = UUID.randomUUID()
         val token = generation
@@ -556,7 +568,7 @@ class AudioPlayerController(
         val next = remainingCandidates.firstOrNull()
         if (next != null) {
             remainingCandidates = remainingCandidates.drop(1)
-            playCandidate(next, seekSec = _state.value.currentTimeSec)
+            playCandidate(next, seekSec = _progress.value.currentTimeSec)
             return
         }
         if (retryCount < 1 && !playbackPausedByUser && _state.value.currentTrack != null) {
@@ -582,9 +594,11 @@ class AudioPlayerController(
             _state.update {
                 it.copy(
                     lyrics = lines,
-                    isFetchingLyrics = false,
-                    currentLyricIndex = computeActiveLyricIndex(lines, it.currentTimeSec)
+                    isFetchingLyrics = false
                 )
+            }
+            _progress.update {
+                it.copy(currentLyricIndex = computeActiveLyricIndex(lines, it.currentTimeSec))
             }
         }
     }

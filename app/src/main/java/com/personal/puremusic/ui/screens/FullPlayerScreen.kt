@@ -226,9 +226,10 @@ fun FullPlayerScreen(
                 contentAlignment = Alignment.Center
             ) {
                 if (showingLyrics) {
+                    val progress by controller.progress.collectAsState()
                     LyricsStage(
                         lyrics = state.lyrics,
-                        activeIndex = state.currentLyricIndex,
+                        activeIndex = progress.currentLyricIndex,
                         isFetching = state.isFetchingLyrics,
                         onSeek = { controller.seekTo(it) },
                         onTapEmpty = { showingLyrics = false }
@@ -400,42 +401,11 @@ fun FullPlayerScreen(
 
             Spacer(Modifier.height(10.dp))
 
-            // 进度条
-            val effectiveDuration = maxOf(state.durationSec, track?.duration ?: 0.0, 1.0)
-            val displaySec = if (isDraggingSlider) sliderDragSeconds.toDouble() else state.currentTimeSec
-            Slider(
-                value = displaySec.toFloat().coerceIn(0f, effectiveDuration.toFloat()),
-                onValueChange = {
-                    isDraggingSlider = true
-                    sliderDragSeconds = it
-                },
-                onValueChangeFinished = {
-                    isDraggingSlider = false
-                    controller.seekTo(sliderDragSeconds.toDouble())
-                },
-                valueRange = 0f..effectiveDuration.toFloat(),
-                colors = SliderDefaults.colors(
-                    thumbColor = Color.White,
-                    activeTrackColor = Color.White,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.28f)
-                ),
-                modifier = Modifier.fillMaxWidth()
+            // 进度条（独立订阅 controller.progress，避免每 250ms 重组整个全屏播放器）
+            FullPlayerSliderSection(
+                controller = controller,
+                fallbackDuration = track?.duration ?: 0.0
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = Track.formatTime(displaySec),
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 11.sp
-                )
-                Text(
-                    text = "-${Track.formatTime((effectiveDuration - displaySec).coerceAtLeast(0.0))}",
-                    color = Color.White.copy(alpha = 0.72f),
-                    fontSize = 11.sp
-                )
-            }
 
             Spacer(Modifier.height(10.dp))
 
@@ -928,5 +898,52 @@ private fun LyricsStage(
                     .padding(vertical = 4.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun FullPlayerSliderSection(
+    controller: AudioPlayerController,
+    fallbackDuration: Double
+) {
+    val progress by controller.progress.collectAsState()
+    var isDraggingSlider by remember { mutableStateOf(false) }
+    var sliderDragSeconds by remember { mutableFloatStateOf(0f) }
+
+    val effectiveDuration = maxOf(progress.durationSec, fallbackDuration, 1.0)
+    val displaySec = if (isDraggingSlider) sliderDragSeconds.toDouble() else progress.currentTimeSec
+
+    Slider(
+        value = displaySec.toFloat().coerceIn(0f, effectiveDuration.toFloat()),
+        onValueChange = {
+            isDraggingSlider = true
+            sliderDragSeconds = it
+        },
+        onValueChangeFinished = {
+            isDraggingSlider = false
+            controller.seekTo(sliderDragSeconds.toDouble())
+        },
+        valueRange = 0f..effectiveDuration.toFloat(),
+        colors = SliderDefaults.colors(
+            thumbColor = Color.White,
+            activeTrackColor = Color.White,
+            inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+        ),
+        modifier = Modifier.fillMaxWidth()
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = Track.formatTime(displaySec),
+            color = Color.White.copy(alpha = 0.72f),
+            fontSize = 11.sp
+        )
+        Text(
+            text = "-${Track.formatTime((effectiveDuration - displaySec).coerceAtLeast(0.0))}",
+            color = Color.White.copy(alpha = 0.72f),
+            fontSize = 11.sp
+        )
     }
 }

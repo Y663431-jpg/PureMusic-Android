@@ -178,6 +178,10 @@ class MusicSourceEngine(
         emptyList()
     }
 
+    suspend fun fetchChart(playlistId: Long): List<Track> = withContext(Dispatchers.IO) {
+        fetchNeteaseChart(playlistId)
+    }
+
     suspend fun fetchRadioBatch(
         seedArtists: List<String>,
         excludedKeys: Set<String>

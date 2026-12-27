@@ -35,12 +35,12 @@ jobs:
             echo "Error: Release APK not found"
             exit 1
           fi
-          cp "$APK_PATH" PureMusic-Android-v3.1.0.apk
-          ls -lh PureMusic-Android-v3.1.0.apk
+          cp "$APK_PATH" PureMusic-Android-v3.2.0.apk
+          ls -lh PureMusic-Android-v3.2.0.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: PureMusic-Android-apk
-          path: PureMusic-Android-v3.1.0.apk
+          path: PureMusic-Android-v3.2.0.apk
           retention-days: 30
